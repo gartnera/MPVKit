@@ -77,7 +77,7 @@ new file mode 100644
 index 0000000000..1b3e13aece
 --- /dev/null
 +++ b/video/out/vo_avfoundation.m
-@@ -0,0 +1,2756 @@
+@@ -0,0 +1,2783 @@
 +/*
 + * This file is part of mpv.
 + *
@@ -195,6 +195,13 @@ index 0000000000..1b3e13aece
 +    bool timebase_paused;
 +    bool playback_paused;
 +    double timebase_rate;
++
++    // Force the next enqueued video frame to display immediately, bypassing
++    // the control timebase. Set on VOCTRL_RESET (every seek) so a backward
++    // seek's first frame paints even though its PTS sits behind the timebase
++    // (which otherwise drops it as "in the past", freezing video while audio
++    // keeps playing).
++    bool force_display_next_frame;
 +
 +    // Track if OSD callback was invoked this frame
 +    bool osd_callback_invoked;
@@ -2495,12 +2502,31 @@ index 0000000000..1b3e13aece
 +    }
 +}
 +
++static void set_sample_buffer_display_immediately(CMSampleBufferRef buf)
++{
++    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(buf, true);
++    if (!attachments || CFArrayGetCount(attachments) == 0)
++        return;
++    CFMutableDictionaryRef dict =
++        (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
++    CFDictionarySetValue(dict, kCMSampleAttachmentKey_DisplayImmediately,
++                         kCFBooleanTrue);
++}
++
 +static bool enqueue_video_sample(struct vo *vo, CMSampleBufferRef buf)
 +{
 +    struct priv *p = vo->priv;
 +
 +    if (!buf)
 +        return false;
++
++    // After a seek the control timebase may still sit ahead of this frame's
++    // PTS (backward seek); force the first post-seek frame to paint so video
++    // doesn't freeze on the stale frame while audio plays the new position.
++    if (p->force_display_next_frame) {
++        set_sample_buffer_display_immediately(buf);
++        p->force_display_next_frame = false;
++    }
 +
 +    sample_buffer_renderer_enqueue(p->displayLayer, buf);
 +    p->last_video_enqueue_ns = mp_time_ns();
@@ -2773,6 +2799,7 @@ index 0000000000..1b3e13aece
 +        reset_media_timing(p);
 +        p->playback_paused = was_paused;
 +        p->timebase_paused = was_paused;
++        p->force_display_next_frame = true;
 +        sample_buffer_renderer_flush(p->displayLayer, true);
 +        sample_buffer_renderer_flush(p->osdLayer, true);
 +        if (p->timebase) {
